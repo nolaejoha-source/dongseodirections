@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>동서대 캠퍼스맵 · 오프라인 안내</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        font-family: 'Noto Sans KR', system-ui, -apple-system, sans-serif;
+        background: radial-gradient(circle at top, #1b3629, #0c1712 72%);
+        color: #f8fafc;
+      }
+      .card {
+        width: min(380px, 100%);
+        padding: 28px 22px;
+        border-radius: 18px;
+        background: rgba(16, 33, 25, 0.92);
+        border: 1px solid rgba(134, 239, 172, 0.25);
+        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+        text-align: center;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 11px;
+        border-radius: 999px;
+        background: rgba(245, 158, 11, 0.16);
+        border: 1px solid rgba(252, 211, 77, 0.35);
+        color: #fde68a;
+        font-size: 11px;
+        font-weight: 700;
+        margin-bottom: 14px;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 20px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0 0 10px;
+        font-size: 13px;
+        line-height: 1.55;
+        color: #cbd5e1;
+      }
+      .en {
+        font-size: 11.5px;
+        color: #94a3b8;
+        margin-bottom: 20px;
+      }
+      button {
+        width: 100%;
+        height: 44px;
+        border: 0;
+        border-radius: 11px;
+        background: linear-gradient(135deg, #22c55e, #15803d);
+        color: #052010;
+        font-size: 14px;
+        font-weight: 800;
+        cursor: pointer;
+        box-shadow: 0 6px 18px rgba(34, 197, 94, 0.35);
+      }
+      button:active {
+        transform: scale(0.98);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="badge">오프라인 · Offline</div>
+      <h1>인터넷 연결이 필요합니다</h1>
+      <p>
+        최신 3D 캠퍼스맵과 자동 업데이트 데이터를 불러오려면 Wi-Fi 또는 모바일 데이터를 켜주세요. 연결되면 자동으로
+        다시 열립니다.
+      </p>
+      <p class="en">
+        Please check your internet connection to load the latest live DSU 3D Campus Map. The app will reconnect
+        automatically once online.
+      </p>
+      <button type="button" id="retry-btn">다시 연결하기 · Retry</button>
+    </main>
+    <script>
+      const LIVE_URL = 'https://directiondongseo.onrender.com'
+      function reconnect() {
+        window.location.replace(LIVE_URL)
+      }
+      document.getElementById('retry-btn')?.addEventListener('click', reconnect)
+      window.addEventListener('online', reconnect)
+    </script>
+  </body>
+</html>
