@@ -1089,6 +1089,16 @@ export const EXT_UI_COPY: Record<
     navToggleOff: string
     navToggleOn: string
     followStopBtn: string
+    previewRouteBtn: string
+    previewRouteShort: string
+    previewStopBtn: string
+    previewBadge: string
+    previewRewindBtn: string
+    previewForwardBtn: string
+    previewRestartBtn: string
+    previewResumeBtn: string
+    previewRecenterBtn: string
+    previewMarkerTag: string
   }
 > = {
   ko: {
@@ -1209,6 +1219,16 @@ export const EXT_UI_COPY: Record<
     navToggleOff: '네비게이션 끄기',
     navToggleOn: '네비게이션 켜기',
     followStopBtn: '내 시점 따라가기 끄기',
+    previewRouteBtn: '경로 미리보기',
+    previewRouteShort: '미리보기',
+    previewStopBtn: '경로 미리보기 취소',
+    previewBadge: '경로 미리보기',
+    previewRewindBtn: '되돌아가기',
+    previewForwardBtn: '앞당기기',
+    previewRestartBtn: '처음으로',
+    previewResumeBtn: '계속',
+    previewRecenterBtn: '시점 복귀',
+    previewMarkerTag: '미리보기',
   },
   en: {
     adminBtn: 'Admin',
@@ -1328,6 +1348,16 @@ export const EXT_UI_COPY: Record<
     navToggleOff: 'Navigation Off',
     navToggleOn: 'Navigation On',
     followStopBtn: 'Stop Following',
+    previewRouteBtn: 'Preview Route',
+    previewRouteShort: 'Preview',
+    previewStopBtn: 'Cancel Preview',
+    previewBadge: 'Route Preview',
+    previewRewindBtn: 'Back',
+    previewForwardBtn: 'Ahead',
+    previewRestartBtn: 'Restart',
+    previewResumeBtn: 'Resume',
+    previewRecenterBtn: 'Recenter',
+    previewMarkerTag: 'Preview',
   },
   zh: {
     adminBtn: '管理員',
@@ -1447,6 +1477,16 @@ export const EXT_UI_COPY: Record<
     navToggleOff: '關閉導航',
     navToggleOn: '開啟導航',
     followStopBtn: '關閉視角跟隨',
+    previewRouteBtn: '預覽路線',
+    previewRouteShort: '路線預覽',
+    previewStopBtn: '取消路線預覽',
+    previewBadge: '路線預覽',
+    previewRewindBtn: '倒回',
+    previewForwardBtn: '快進',
+    previewRestartBtn: '從頭開始',
+    previewResumeBtn: '繼續',
+    previewRecenterBtn: '恢復視角',
+    previewMarkerTag: '預覽',
   },
   vi: {
     adminBtn: 'Quản trị',
@@ -1566,6 +1606,16 @@ export const EXT_UI_COPY: Record<
     navToggleOff: 'Tắt dẫn đường',
     navToggleOn: 'Bật dẫn đường',
     followStopBtn: 'Tắt theo dõi',
+    previewRouteBtn: 'Xem trước lộ trình',
+    previewRouteShort: 'Xem trước',
+    previewStopBtn: 'Hủy xem trước',
+    previewBadge: 'Xem trước',
+    previewRewindBtn: 'Lùi lại',
+    previewForwardBtn: 'Tua tới',
+    previewRestartBtn: 'Từ đầu',
+    previewResumeBtn: 'Tiếp tục',
+    previewRecenterBtn: 'Góc nhìn',
+    previewMarkerTag: 'Xem trước',
   },
   lt: {
     adminBtn: 'Admin.',
@@ -1685,6 +1735,16 @@ export const EXT_UI_COPY: Record<
     navToggleOff: 'Išjungti navigaciją',
     navToggleOn: 'Įjungti navigaciją',
     followStopBtn: 'Baigti sekimą',
+    previewRouteBtn: 'Peržiūrėti maršrutą',
+    previewRouteShort: 'Peržiūra',
+    previewStopBtn: 'Atšaukti peržiūrą',
+    previewBadge: 'Maršruto peržiūra',
+    previewRewindBtn: 'Atgal',
+    previewForwardBtn: 'Pirmyn',
+    previewRestartBtn: 'Iš pradžių',
+    previewResumeBtn: 'Tęsti',
+    previewRecenterBtn: 'Grįžti',
+    previewMarkerTag: 'Peržiūra',
   },
   hi: {
     adminBtn: 'एडमिन',
@@ -1804,5 +1864,15 @@ export const EXT_UI_COPY: Record<
     navToggleOff: 'नेविगेशन बंद करें',
     navToggleOn: 'नेविगेशन चालू करें',
     followStopBtn: 'अनुसरण बंद करें',
+    previewRouteBtn: 'मार्ग पूर्वावलोकन',
+    previewRouteShort: 'पूर्वावलोकन',
+    previewStopBtn: 'पूर्वावलोकन रद्द करें',
+    previewBadge: 'मार्ग पूर्वावलोकन',
+    previewRewindBtn: 'पीछे',
+    previewForwardBtn: 'आगे',
+    previewRestartBtn: 'शुरू से',
+    previewResumeBtn: 'जारी रखें',
+    previewRecenterBtn: 'दृश्य वापस',
+    previewMarkerTag: 'पूर्वावलोकन',
   },
 }

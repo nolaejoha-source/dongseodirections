@@ -4,13 +4,14 @@ import { Capacitor } from '@capacitor/core'
 import { Geolocation } from '@capacitor/geolocation'
 import L from 'leaflet'
 import { Circle, MapContainer, Marker, Polygon, Polyline, TileLayer, useMap, useMapEvents } from 'react-leaflet'
-import { ArrowDownUp, ArrowRight, Building2, Check, ChevronDown, Compass, Crosshair, DoorOpen, Download, ExternalLink, Info, Languages, Layers, LocateFixed, LockKeyhole, MapPin, Maximize2, Minus, Mountain, Navigation, Plus, Search, Trash2, TrendingUp, X } from 'lucide-react'
+import { ArrowDownUp, ArrowRight, Building2, Check, ChevronDown, Compass, Crosshair, DoorOpen, Download, ExternalLink, Info, Languages, Layers, LocateFixed, LockKeyhole, MapPin, Maximize2, Minus, Mountain, Navigation, Play, Plus, Search, Trash2, TrendingUp, X } from 'lucide-react'
 import { getBuildingAppearanceSvgDataUri } from './buildingAppearance'
 import { CAMPUS_BOUNDARY, CAMPUS_BOUNDS, CAMPUS_CENTER, CAMPUS_MASK_POLYGON, SEEDED_PATH_EDGES, SEEDED_PATH_NODES } from './campusData'
 import Campus3DIsoMap from './Campus3DIsoMap'
 import { buildings, copy, languageLabels, officialCampusMapUrl, type Building, type FloorRoomItem, type Language, type RouteSegment, type RouteWaypoint, type UiCopy } from './data'
 import { apiUrl, hasApiBackend } from './api'
 import Naver2DRouteFollower, { buildRouteSamples, classifySlope, interpolateSampleAtDistance, type ActiveRouteData } from './FirstPerson3DNavigator'
+import RoutePreviewHud from './RoutePreviewHud'
 import {
   EXT_UI_COPY,
   getLocalizedBuildingDept,
@@ -110,6 +111,55 @@ function Live2DUserMarker({
   }, [position, headingDeg, label, accuracyM, isFollowing, tx])
 
   return <Marker ref={markerRef} position={initialPosRef.current} icon={icon} title={title} />
+}
+
+function Preview2DMarker({
+  position,
+  headingDeg,
+  distM,
+  language,
+}: {
+  position: [number, number]
+  headingDeg: number
+  distM: number
+  language: Language
+}) {
+  const tx = EXT_UI_COPY[language]
+  const markerRef = useRef<L.Marker | null>(null)
+  const initialPosRef = useRef(position)
+
+  const icon = useMemo(
+    () =>
+      L.divIcon({
+        className: 'preview-2d-marker-wrap',
+        html: `<div class="preview-2d-beacon">
+          <span class="preview-2d-pulse"></span>
+          <span class="preview-2d-arrow">▲</span>
+          <span class="preview-2d-pill"></span>
+        </div>`,
+        iconSize: [34, 34],
+        iconAnchor: [17, 17],
+      }),
+    [],
+  )
+
+  useEffect(() => {
+    const marker = markerRef.current
+    if (!marker) return
+    marker.setLatLng(position)
+    const el = marker.getElement()
+    if (!el) return
+    const arrow = el.querySelector<HTMLElement>('.preview-2d-arrow')
+    if (arrow) {
+      arrow.style.transform = `rotate(${headingDeg}deg)`
+    }
+    const pill = el.querySelector<HTMLElement>('.preview-2d-pill')
+    if (pill) {
+      pill.textContent = `${tx.previewMarkerTag} · ${Math.round(distM)}m`
+    }
+  }, [position, headingDeg, distM, tx])
+
+  return <Marker ref={markerRef} position={initialPosRef.current} icon={icon} zIndexOffset={650} />
 }
 
 function createSlopeMarkerIcon(shortLabel: string, bgColor: string) {
@@ -578,6 +628,61 @@ function MapFollowUser({
   return null
 }
 
+function MapPreviewFollower({
+  active,
+  cameraLock,
+  position,
+  onUserInteract,
+}: {
+  active: boolean
+  cameraLock: boolean
+  position: [number, number] | null
+  onUserInteract?: () => void
+}) {
+  const map = useMap()
+  const isInteractingRef = useRef(false)
+  const initializedRef = useRef(false)
+  const lastPanAtRef = useRef(0)
+
+  useMapEvents({
+    zoomstart() {
+      isInteractingRef.current = true
+      if (active && cameraLock) onUserInteract?.()
+    },
+    zoomend() {
+      isInteractingRef.current = false
+    },
+    dragstart() {
+      isInteractingRef.current = true
+      if (active && cameraLock) onUserInteract?.()
+    },
+    dragend() {
+      isInteractingRef.current = false
+    },
+  })
+
+  useEffect(() => {
+    if (!active || !position) {
+      initializedRef.current = false
+      return
+    }
+    if (!initializedRef.current) {
+      initializedRef.current = true
+      map.setView(position, Math.max(map.getZoom(), 18), { animate: false })
+      return
+    }
+    if (!cameraLock || isInteractingRef.current) return
+    const internalMap = map as unknown as { _animatingZoom?: boolean }
+    if (internalMap._animatingZoom) return
+    const now = performance.now()
+    if (now - lastPanAtRef.current < 180) return
+    lastPanAtRef.current = now
+    map.panTo(position, { animate: true, duration: 0.3, easeLinearity: 0.45 })
+  }, [map, active, cameraLock, position])
+
+  return null
+}
+
 function FitRoute({ routeId, positions, isFollowingRoute }: { routeId: string; positions: [number, number][]; isFollowingRoute: boolean }) {
   const map = useMap()
   const lastFittedRouteRef = useRef('')
@@ -731,6 +836,11 @@ export default function App() {
   const [cameraLock2D, setCameraLock2D] = useState(true)
   const [progressDist2D, setProgressDist2D] = useState(0)
   const [navHudEnabled, setNavHudEnabled] = useState(true)
+  const [isPreviewingRoute, setIsPreviewingRoute] = useState(false)
+  const [previewPlaying, setPreviewPlaying] = useState(false)
+  const [previewDist, setPreviewDist] = useState(0)
+  const [previewSpeed, setPreviewSpeed] = useState<1 | 1.5 | 2>(1)
+  const [previewCameraLock, setPreviewCameraLock] = useState(true)
   const [mapViewMode, setMapViewMode] = useState<'2d' | '3d'>('3d')
   const [tileLayerMode, setTileLayerMode] = useState<'osm' | 'satellite'>('osm')
 
@@ -754,6 +864,13 @@ export default function App() {
   activeRouteRef.current = activeRoute
   const progressDist2DRef = useRef(progressDist2D)
   progressDist2DRef.current = progressDist2D
+  const isPreviewingRouteRef = useRef(isPreviewingRoute)
+  isPreviewingRouteRef.current = isPreviewingRoute
+  const previewPlayingRef = useRef(previewPlaying)
+  previewPlayingRef.current = previewPlaying
+  const previewDistRef = useRef(previewDist)
+  const previewSpeedRef = useRef<1 | 1.5 | 2>(previewSpeed)
+  previewSpeedRef.current = previewSpeed
   const arrivalAnnouncedRef = useRef(false)
   const arrivalBannerTimerRef = useRef<number | null>(null)
   const languageRef = useRef(language)
@@ -888,6 +1005,42 @@ export default function App() {
     if (!routeSamples.length) return null
     return interpolateSampleAtDistance(routeSamples, routeTotalDist, progressDist2D)
   }, [routeSamples, routeTotalDist, progressDist2D])
+
+  const previewSample = useMemo(() => {
+    if (!routeSamples.length) return null
+    return interpolateSampleAtDistance(routeSamples, routeTotalDist, previewDist)
+  }, [routeSamples, routeTotalDist, previewDist])
+
+  useEffect(() => {
+    if (!isPreviewingRoute || !previewPlaying) return
+    let rafId = 0
+    let lastTime = performance.now()
+    let lastUiSync = lastTime
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000))
+      lastTime = now
+      const totalD = routeTotalDistRef.current
+      const next = Math.min(totalD, previewDistRef.current + dt * 14 * previewSpeedRef.current)
+      previewDistRef.current = next
+
+      if (next >= totalD - 0.05) {
+        previewDistRef.current = totalD
+        setPreviewDist(totalD)
+        setPreviewPlaying(false)
+        return
+      }
+
+      if (now - lastUiSync >= 66) {
+        lastUiSync = now
+        setPreviewDist(next)
+      }
+      rafId = requestAnimationFrame(tick)
+    }
+
+    rafId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafId)
+  }, [isPreviewingRoute, previewPlaying])
 
   useEffect(() => {
     arrivalAnnouncedRef.current = false
@@ -1071,6 +1224,7 @@ export default function App() {
   }, [query, campusBuildings, language])
 
   function chooseBuilding(building: Building, facility: FacilityMatch | null = null) {
+    stopRoutePreview()
     setIsFollowing2D(false)
     setMobileSheetSnap('peek')
     setSelected(building)
@@ -1175,7 +1329,36 @@ export default function App() {
     }
   }
 
+  function stopRoutePreview() {
+    isPreviewingRouteRef.current = false
+    previewPlayingRef.current = false
+    previewDistRef.current = 0
+    setIsPreviewingRoute(false)
+    setPreviewPlaying(false)
+    setPreviewCameraLock(true)
+    setPreviewDist(0)
+  }
+
+  function beginPreviewOnActiveRoute() {
+    setSelected(null)
+    isFollowing2DRef.current = false
+    setIsFollowing2D(false)
+    manualCompassDisabledRef.current = true
+    setCompassViewActive(false)
+    if (window.innerWidth <= 680) {
+      setMobileSheetSnap('closed')
+    }
+    previewDistRef.current = 0
+    setPreviewDist(0)
+    setPreviewCameraLock(true)
+    isPreviewingRouteRef.current = true
+    previewPlayingRef.current = true
+    setIsPreviewingRoute(true)
+    setPreviewPlaying(true)
+  }
+
   function clearActiveRoute() {
+    stopRoutePreview()
     cancelSpeech()
     arrivalAnnouncedRef.current = false
     isFollowing2DRef.current = false
@@ -1729,7 +1912,9 @@ export default function App() {
     destination: number | '',
     preferStepFree: boolean,
     startFollowAfter = false,
+    startPreviewAfter = false,
   ) {
+    stopRoutePreview()
     if (origin !== '' && destination !== '' && origin === destination) {
       setRouteMessage(t.routeSame)
       return
@@ -1799,7 +1984,9 @@ export default function App() {
             setRouteMessage(
               tx.routeSummaryMsg(built.distance_m, built.estimated_minutes, built.uphill_distance_m, built.max_slope_pct),
             )
-            if (startFollowAfter) {
+            if (startPreviewAfter) {
+              beginPreviewOnActiveRoute()
+            } else if (startFollowAfter) {
               unlockSpeechSynthesis()
               void requestCompassPermissionIfNeeded().catch(() => 'unsupported')
               void requestMotionPermissionIfNeeded().catch(() => 'unsupported')
@@ -1836,7 +2023,9 @@ export default function App() {
       setRouteMessage(
         tx.routeSummaryMsg(fallback.distance_m, fallback.estimated_minutes, fallback.uphill_distance_m, fallback.max_slope_pct),
       )
-      if (startFollowAfter) {
+      if (startPreviewAfter) {
+        beginPreviewOnActiveRoute()
+      } else if (startFollowAfter) {
         unlockSpeechSynthesis()
         void requestCompassPermissionIfNeeded().catch(() => 'unsupported')
         void requestMotionPermissionIfNeeded().catch(() => 'unsupported')
@@ -1860,13 +2049,13 @@ export default function App() {
     }
   }
 
-  function startDirections(building: Building, autoFollow = true) {
+  function startDirections(building: Building, autoFollow = true, autoPreview = false) {
     const nextFrom = fromId === '' || fromId === building.id ? 'current' : fromId
     setFromId(nextFrom)
     setToId(building.id)
     setActiveTab('route')
     setSelected(null)
-    void executeRoute(nextFrom, building.id, stepFree, autoFollow)
+    void executeRoute(nextFrom, building.id, stepFree, autoFollow, autoPreview)
   }
 
   function stop2DFollowMode() {
@@ -1875,6 +2064,7 @@ export default function App() {
   }
 
   function launch2DFollowMode() {
+    stopRoutePreview()
     unlockSpeechSynthesis()
     void requestCompassPermissionIfNeeded().catch(() => 'unsupported')
     void requestMotionPermissionIfNeeded().catch(() => 'unsupported')
@@ -1897,6 +2087,105 @@ export default function App() {
     setToId(targetDest)
     void executeRoute(targetOrigin, targetDest, stepFree, true)
   }
+
+  function launchRoutePreview() {
+    if (isPreviewingRoute) {
+      stopRoutePreview()
+      return
+    }
+    if (activeRoute) {
+      beginPreviewOnActiveRoute()
+      return
+    }
+    const targetDest = selected?.id ?? (toId !== '' ? toId : 9)
+    const targetOrigin = fromId !== '' && fromId !== targetDest ? fromId : 'current'
+    setFromId(targetOrigin)
+    setToId(targetDest)
+    void executeRoute(targetOrigin, targetDest, stepFree, false, true)
+  }
+
+  function togglePreviewPlay() {
+    const totalD = routeTotalDistRef.current
+    if (previewDistRef.current >= totalD - 0.5) {
+      previewDistRef.current = 0
+      setPreviewDist(0)
+      setPreviewCameraLock(true)
+      setPreviewPlaying(true)
+      return
+    }
+    setPreviewPlaying((p) => !p)
+  }
+
+  function stepPreviewBy(deltaM: number) {
+    const totalD = routeTotalDistRef.current
+    const next = Math.max(0, Math.min(totalD, previewDistRef.current + deltaM))
+    previewDistRef.current = next
+    setPreviewDist(next)
+    setPreviewCameraLock(true)
+    if (next >= totalD - 0.05) {
+      setPreviewPlaying(false)
+    }
+  }
+
+  function rewindPreview() {
+    const step = Math.max(25, Math.min(60, routeTotalDistRef.current * 0.15))
+    stepPreviewBy(-step)
+  }
+
+  function forwardPreview() {
+    const step = Math.max(25, Math.min(60, routeTotalDistRef.current * 0.15))
+    stepPreviewBy(step)
+  }
+
+  function restartPreview() {
+    previewDistRef.current = 0
+    setPreviewDist(0)
+    setPreviewCameraLock(true)
+    setPreviewPlaying(true)
+  }
+
+  function scrubPreview(distM: number) {
+    const totalD = routeTotalDistRef.current
+    const next = Math.max(0, Math.min(totalD, distM))
+    previewDistRef.current = next
+    setPreviewDist(next)
+    if (next >= totalD - 0.05) {
+      setPreviewPlaying(false)
+    }
+  }
+
+  function cyclePreviewSpeed() {
+    setPreviewSpeed((prev) => (prev === 1 ? 1.5 : prev === 1.5 ? 2 : 1))
+  }
+
+  useEffect(() => {
+    if (!isPreviewingRoute) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName ?? ''
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        stopRoutePreview()
+        return
+      }
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (event.key === ' ' || event.code === 'Space') {
+        event.preventDefault()
+        togglePreviewPlay()
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        rewindPreview()
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        forwardPreview()
+      } else if (event.key === 'Home') {
+        event.preventDefault()
+        restartPreview()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isPreviewingRoute])
 
   function handleUserCameraInterrupt() {
     setCameraLock2D(false)
@@ -1936,14 +2225,14 @@ export default function App() {
 
   const remainingPositions = useMemo<[number, number][]>(() => {
     if (!activeRoute) return []
-    if (progressDist2D <= 0.25 || !routeSamples.length) return routePositions
+    if (isPreviewingRoute || progressDist2D <= 0.25 || !routeSamples.length) return routePositions
     const pts: [number, number][] = []
     if (currentFollowSample) pts.push([currentFollowSample.lat, currentFollowSample.lng])
     for (const s of routeSamples) {
       if (s.distFromStart > progressDist2D) pts.push([s.lat, s.lng])
     }
     return pts
-  }, [activeRoute, routePositions, routeSamples, progressDist2D, currentFollowSample])
+  }, [activeRoute, isPreviewingRoute, routePositions, routeSamples, progressDist2D, currentFollowSample])
 
   const clearRouteLabel =
     language === 'ko'
@@ -2363,6 +2652,8 @@ export default function App() {
                     if (isFollowing2D) stop2DFollowMode()
                     else void executeRoute(fromId || 'current', toId || 9, stepFree, true)
                   }}
+                  onStartPreview={launchRoutePreview}
+                  isPreviewing={isPreviewingRoute}
                   onClearRoute={clearActiveRoute}
                   clearRouteLabel={clearRouteLabel}
                   googleMapsRouteLabel={tileLayerUi.gmaps}
@@ -2417,9 +2708,13 @@ export default function App() {
             focusUserSignal={focusUserSignal}
             activeRoute={activeRoute}
             passedPositions={[]}
-            progressDist={progressDist2D}
+            progressDist={isPreviewingRoute ? 0 : progressDist2D}
             isFollowing={isFollowing2D}
             cameraLock={cameraLock2D}
+            isPreviewing={isPreviewingRoute}
+            previewDistRef={previewDistRef}
+            previewCameraLock={previewCameraLock}
+            onPreviewCameraInterrupt={() => setPreviewCameraLock(false)}
             pickingLocation={pickingLocation}
             onSelectBuilding={(b) => chooseBuilding(b)}
             onPickLocation={(lat, lng) => setCampusUserLocation(lat, lng, 'campus-pin')}
@@ -2450,7 +2745,7 @@ export default function App() {
               focusPos={focusPos}
               userPosition={userPosition}
               focusUserSignal={focusUserSignal}
-              isFollowingRoute={isFollowing2D}
+              isFollowingRoute={isFollowing2D || isPreviewingRoute}
             />
             <MapFollowUser
               active={isFollowing2D}
@@ -2458,7 +2753,13 @@ export default function App() {
               userPosition={userPosition}
               onUserInteract={handleUserCameraInterrupt}
             />
-            <FitRoute routeId={routeKey} positions={routePositions} isFollowingRoute={isFollowing2D} />
+            <MapPreviewFollower
+              active={isPreviewingRoute}
+              cameraLock={previewCameraLock}
+              position={previewSample ? [previewSample.lat, previewSample.lng] : null}
+              onUserInteract={() => setPreviewCameraLock(false)}
+            />
+            <FitRoute routeId={routeKey} positions={routePositions} isFollowingRoute={isFollowing2D || isPreviewingRoute} />
             <MapZoomButtons
               onResetCampus={() => {
                 setSelected(null)
@@ -2619,11 +2920,20 @@ export default function App() {
               language={language}
               title={t.current}
             />
+
+            {isPreviewingRoute && previewSample && (
+              <Preview2DMarker
+                position={[previewSample.lat, previewSample.lng]}
+                headingDeg={previewSample.headingDeg}
+                distM={previewDist}
+                language={language}
+              />
+            )}
           </MapContainer>
         )}
 
         {/* Top Floating Bar with 2D / 3D Mode Switcher */}
-        {!isFollowing2D && (
+        {!isFollowing2D && !isPreviewingRoute && (
           <div className="map-topline">
             <div className="map-location">
               <span className="location-icon">
@@ -2641,10 +2951,21 @@ export default function App() {
 
             <div className="map-top-actions">
               {activeRoute && (
-                <button type="button" className="map-clear-route-btn" onClick={clearActiveRoute} title={clearRouteLabel}>
-                  <Trash2 size={15} />
-                  <span>{clearRouteLabel}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="map-preview-launch"
+                    onClick={launchRoutePreview}
+                    title={tx.previewRouteBtn}
+                  >
+                    <Play size={14} />
+                    <span>{tx.previewRouteBtn}</span>
+                  </button>
+                  <button type="button" className="map-clear-route-btn" onClick={clearActiveRoute} title={clearRouteLabel}>
+                    <Trash2 size={15} />
+                    <span>{clearRouteLabel}</span>
+                  </button>
+                </>
               )}
               <button className="map-3d-launch" onClick={launch2DFollowMode}>
                 <Navigation size={16} />
@@ -2679,6 +3000,30 @@ export default function App() {
             onCloseFollow={stop2DFollowMode}
             onClearRoute={clearActiveRoute}
             gpsActive={gpsActive}
+            language={language}
+          />
+        )}
+
+        {isPreviewingRoute && activeRoute && previewSample && (
+          <RoutePreviewHud
+            route={activeRoute}
+            samples={routeSamples}
+            totalDistance={routeTotalDist}
+            currentSample={previewSample}
+            previewDist={previewDist}
+            isPlaying={previewPlaying}
+            speed={previewSpeed}
+            cameraLock={previewCameraLock}
+            mapViewMode={mapViewMode}
+            onTogglePlay={togglePreviewPlay}
+            onRewind={rewindPreview}
+            onForward={forwardPreview}
+            onRestart={restartPreview}
+            onScrub={scrubPreview}
+            onCycleSpeed={cyclePreviewSpeed}
+            onRecenterCamera={() => setPreviewCameraLock(true)}
+            onToggleMapViewMode={() => setMapViewMode((m) => (m === '2d' ? '3d' : '2d'))}
+            onCancel={stopRoutePreview}
             language={language}
           />
         )}
@@ -2732,7 +3077,7 @@ export default function App() {
           </>
         )}
 
-        {!isFollowing2D && mapViewMode === '2d' && (
+        {!isFollowing2D && !isPreviewingRoute && mapViewMode === '2d' && (
           <div className="map-caption">
             <span className="caption-pulse" />
             {activeRoute
@@ -2741,7 +3086,7 @@ export default function App() {
           </div>
         )}
 
-        {selected && !isFollowing2D && (
+        {selected && !isFollowing2D && !isPreviewingRoute && (
           <BuildingSheet
             building={selected}
             facility={matchedFacility}
@@ -2754,6 +3099,7 @@ export default function App() {
             }}
             onDirections={() => startDirections(selected, false)}
             onStartFollow={() => startDirections(selected, true)}
+            onPreviewRoute={() => startDirections(selected, false, true)}
           />
         )}
       </section>
@@ -2971,6 +3317,8 @@ function RoutePanel({
   setStepFree,
   onCheck,
   onStartFollow,
+  onStartPreview,
+  isPreviewing,
   onClearRoute,
   clearRouteLabel,
   googleMapsRouteLabel,
@@ -2996,6 +3344,8 @@ function RoutePanel({
   setStepFree: (value: boolean) => void
   onCheck: () => void
   onStartFollow: () => void
+  onStartPreview: () => void
+  isPreviewing: boolean
   onClearRoute: () => void
   clearRouteLabel: string
   googleMapsRouteLabel: string
@@ -3098,6 +3448,16 @@ function RoutePanel({
         >
           <Navigation size={16} />
           {isFollowing2D ? tx.followStopBtn : tx.followStartBtn}
+          <ArrowRight size={16} />
+        </button>
+        <button
+          type="button"
+          className={isPreviewing ? 'route-submit preview-cta active' : 'route-submit preview-cta'}
+          onClick={onStartPreview}
+          aria-pressed={isPreviewing}
+        >
+          <Play size={15} />
+          {isPreviewing ? tx.previewStopBtn : tx.previewRouteBtn}
           <ArrowRight size={16} />
         </button>
         {activeRoute && (
@@ -3255,6 +3615,7 @@ function BuildingSheet({
   onClose,
   onDirections,
   onStartFollow,
+  onPreviewRoute,
 }: {
   building: Building
   facility: FacilityMatch | null
@@ -3264,6 +3625,7 @@ function BuildingSheet({
   onClose: () => void
   onDirections: () => void
   onStartFollow: () => void
+  onPreviewRoute: () => void
 }) {
   const videoUrl = safeYoutubeEmbed(building.videoUrl)
   const floorDetails = useMemo(() => [...(building.floorDetails ?? [])].sort((a, b) => a.floor - b.floor), [building.floorDetails])
@@ -3649,6 +4011,10 @@ function BuildingSheet({
         <button className="sheet-directions" onClick={onDirections}>
           <MapPin size={16} />
           {tx.showFullRouteShort}
+        </button>
+        <button type="button" className="sheet-directions preview-btn" onClick={onPreviewRoute}>
+          <Play size={15} />
+          {tx.previewRouteShort}
         </button>
         <button className="sheet-directions fp3d-btn" onClick={onStartFollow}>
           <Navigation size={16} />

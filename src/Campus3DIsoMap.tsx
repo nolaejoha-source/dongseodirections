@@ -14,6 +14,56 @@ const METERS_PER_DEG_LAT = 111_320
 const METERS_PER_DEG_LNG = 111_320 * Math.cos((CAMPUS_CENTER[0] * Math.PI) / 180)
 const BASE_ELEV = 68
 
+interface SmoothPreviewSample {
+  dist: number
+  markerPt: THREE.Vector3
+  camPt: THREE.Vector3
+}
+
+function sampleSmoothPreviewAtDist(samples: SmoothPreviewSample[], distM: number) {
+  const n = samples.length
+  const totalDist = samples[n - 1].dist
+  const d = Math.max(0, Math.min(totalDist, distM))
+
+  const evalAt = (queryD: number, useCam: boolean): THREE.Vector3 => {
+    const q = Math.max(0, Math.min(totalDist, queryD))
+    let lo = 0
+    let hi = n - 1
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1
+      if (samples[mid].dist <= q) lo = mid
+      else hi = mid
+    }
+    const a = samples[lo]
+    const b = samples[hi]
+    const span = Math.max(1e-4, b.dist - a.dist)
+    const t = Math.max(0, Math.min(1, (q - a.dist) / span))
+    const pA = useCam ? a.camPt : a.markerPt
+    const pB = useCam ? b.camPt : b.markerPt
+    return pA.clone().lerp(pB, t)
+  }
+
+  const markerPos = evalAt(d, false)
+  const camTrackPos = evalAt(d, true)
+
+  // Wide anticipatory 30m chord so turns blend smoothly before reaching corners
+  const pBack = evalAt(Math.max(0, d - 6), true)
+  const pAhead = evalAt(Math.min(totalDist, d + 24), true)
+  let dx = pAhead.x - pBack.x
+  let dz = pAhead.z - pBack.z
+  if (dx * dx + dz * dz < 0.25) {
+    const fallbackA = samples[0].camPt
+    const fallbackB = samples[n - 1].camPt
+    dx = fallbackB.x - fallbackA.x
+    dz = fallbackB.z - fallbackA.z
+  }
+  const headingRad = dx * dx + dz * dz > 1e-4 ? Math.atan2(dx, -dz) : 0
+  let headingDeg = (headingRad * 180) / Math.PI
+  if (headingDeg < 0) headingDeg += 360
+
+  return { markerPos, camTrackPos, headingRad, headingDeg, totalDist, d }
+}
+
 // Convert GPS (lat, lng) -> Blender XY (x: East+, y: North+)
 function toBlenderXY(lat: number, lng: number): [number, number] {
   const bx = (lng - CAMPUS_CENTER[1]) * METERS_PER_DEG_LNG
@@ -48,6 +98,10 @@ export default function Campus3DIsoMap({
   progressDist = 0,
   isFollowing,
   cameraLock,
+  isPreviewing = false,
+  previewDistRef,
+  previewCameraLock = true,
+  onPreviewCameraInterrupt,
   pickingLocation,
   onSelectBuilding,
   onPickLocation,
@@ -76,6 +130,10 @@ export default function Campus3DIsoMap({
   progressDist?: number
   isFollowing: boolean
   cameraLock: boolean
+  isPreviewing?: boolean
+  previewDistRef?: MutableRefObject<number>
+  previewCameraLock?: boolean
+  onPreviewCameraInterrupt?: () => void
   pickingLocation: boolean
   onSelectBuilding: (building: Building) => void
   onPickLocation: (lat: number, lng: number) => void
@@ -106,6 +164,8 @@ export default function Campus3DIsoMap({
   const controlsRef = useRef<OrbitControls | null>(null)
   const routeGroupRef = useRef<THREE.Group | null>(null)
   const userBeaconGroupRef = useRef<THREE.Group | null>(null)
+  const previewBeaconGroupRef = useRef<THREE.Group | null>(null)
+  const previewRingMeshRef = useRef<THREE.Mesh | null>(null)
   const buildingMeshesRef = useRef<THREE.Mesh[]>([])
   const roadMeshesRef = useRef<THREE.Mesh[]>([])
   const bldgMeshBoxesRef = useRef<Array<{ mesh: THREE.Mesh; minX: number; maxX: number; minZ: number; maxZ: number }>>([])
@@ -121,6 +181,21 @@ export default function Campus3DIsoMap({
   const smoothHeadingRef = useRef<number>(userHeadingDeg)
   const followDistRef = useRef<number>(175)
   const manualDragActiveRef = useRef<boolean>(false)
+  const wasPreviewingRef = useRef<boolean>(false)
+  const prePreviewCamRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null)
+  const previewExitTransitionRef = useRef<{
+    startTime: number
+    duration: number
+    fromPos: THREE.Vector3
+    fromTarget: THREE.Vector3
+    toPos: THREE.Vector3
+    toTarget: THREE.Vector3
+  } | null>(null)
+  const previewSmoothHeadingDegRef = useRef<number>(0)
+  const previewSmoothFocusRef = useRef<THREE.Vector3 | null>(null)
+  const previewSmoothMarkerRef = useRef<THREE.Vector3 | null>(null)
+  const previewFollowDistRef = useRef<number>(94)
+  const smoothPreviewSamplesRef = useRef<SmoothPreviewSample[]>([])
   const userSurfaceCacheRef = useRef<Map<string, { y: number; onBuilding: boolean }>>(new Map())
   const userSurfaceRcRef = useRef<THREE.Raycaster>(new THREE.Raycaster())
   const userSurfaceOriginRef = useRef<THREE.Vector3>(new THREE.Vector3())
@@ -268,6 +343,10 @@ export default function Campus3DIsoMap({
     passedPositions,
     isFollowing,
     cameraLock,
+    isPreviewing,
+    previewDistRef,
+    previewCameraLock,
+    onPreviewCameraInterrupt,
     onDisableCompassView,
     onUserCameraInterrupt,
     language,
@@ -293,6 +372,10 @@ export default function Campus3DIsoMap({
     passedPositions,
     isFollowing,
     cameraLock,
+    isPreviewing,
+    previewDistRef,
+    previewCameraLock,
+    onPreviewCameraInterrupt,
     onDisableCompassView,
     onUserCameraInterrupt,
     language,
@@ -358,6 +441,7 @@ export default function Campus3DIsoMap({
 
     const onDomPointerDown = (e: PointerEvent) => {
       void requestCompassPermissionIfNeeded().catch(() => 'unsupported')
+      previewExitTransitionRef.current = null
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, downX: e.clientX, downY: e.clientY })
       prevPinchDist = getPinchDist()
     }
@@ -376,8 +460,12 @@ export default function Campus3DIsoMap({
             ROUTE_NAV_CONFIG.CAMERA_MIN_DISTANCE,
             Math.min(520, followDistRef.current * factor),
           )
+          previewFollowDistRef.current = Math.max(58, Math.min(220, previewFollowDistRef.current * factor))
           if (stateRef.current.isFollowing && stateRef.current.cameraLock) {
             stateRef.current.onUserCameraInterrupt?.()
+          }
+          if (stateRef.current.isPreviewing && stateRef.current.previewCameraLock) {
+            stateRef.current.onPreviewCameraInterrupt?.()
           }
         }
         prevPinchDist = nextPinch
@@ -387,8 +475,12 @@ export default function Campus3DIsoMap({
       const moved = Math.hypot(e.clientX - entry.downX, e.clientY - entry.downY)
       if (moved > 10) {
         manualDragActiveRef.current = true
+        previewExitTransitionRef.current = null
         if (stateRef.current.isFollowing && stateRef.current.cameraLock) {
           stateRef.current.onUserCameraInterrupt?.()
+        }
+        if (stateRef.current.isPreviewing && stateRef.current.previewCameraLock) {
+          stateRef.current.onPreviewCameraInterrupt?.()
         }
         if (stateRef.current.compassViewActive) {
           stateRef.current.onDisableCompassView?.()
@@ -406,10 +498,17 @@ export default function Campus3DIsoMap({
 
     const onDomWheel = (e: WheelEvent) => {
       const st = stateRef.current
+      previewExitTransitionRef.current = null
       if (st.isFollowing && st.cameraLock) {
         st.onUserCameraInterrupt?.()
       }
-      if (st.compassViewActive || st.isFollowing) {
+      if (st.isPreviewing && st.previewCameraLock) {
+        st.onPreviewCameraInterrupt?.()
+      }
+      if (st.isPreviewing) {
+        const factor = e.deltaY > 0 ? 1.09 : 0.92
+        previewFollowDistRef.current = Math.max(58, Math.min(220, previewFollowDistRef.current * factor))
+      } else if (st.compassViewActive || st.isFollowing) {
         const factor = e.deltaY > 0 ? 1.09 : 0.92
         followDistRef.current = Math.max(
           ROUTE_NAV_CONFIG.CAMERA_MIN_DISTANCE,
@@ -496,6 +595,47 @@ export default function Campus3DIsoMap({
 
     scene.add(userBeaconGroup)
     userBeaconGroupRef.current = userBeaconGroup
+
+    // Dedicated glowing cyan Route Preview walker beacon (independent of real GPS user marker)
+    const previewBeaconGroup = new THREE.Group()
+    previewBeaconGroup.visible = false
+
+    const previewRingGeom = new THREE.RingGeometry(4.2, 5.8, 32)
+    previewRingGeom.rotateX(-Math.PI / 2)
+    const previewRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+    const previewRingMesh = new THREE.Mesh(previewRingGeom, previewRingMat)
+    previewRingMesh.renderOrder = 6
+    previewBeaconGroup.add(previewRingMesh)
+    previewRingMeshRef.current = previewRingMesh
+
+    const previewCoreGeom = new THREE.CylinderGeometry(2.3, 2.3, 0.75, 24)
+    const previewCoreMat = new THREE.MeshStandardMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.65,
+      roughness: 0.25,
+    })
+    const previewCoreMesh = new THREE.Mesh(previewCoreGeom, previewCoreMat)
+    previewCoreMesh.position.y = 0.45
+    previewCoreMesh.renderOrder = 7
+    previewBeaconGroup.add(previewCoreMesh)
+
+    const previewArrowGeom = new THREE.ConeGeometry(2.1, 5.4, 3)
+    previewArrowGeom.rotateX(-Math.PI / 2)
+    const previewArrowMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false })
+    const previewArrowMesh = new THREE.Mesh(previewArrowGeom, previewArrowMat)
+    previewArrowMesh.position.set(0, 1.05, -2.1)
+    previewArrowMesh.renderOrder = 8
+    previewBeaconGroup.add(previewArrowMesh)
+
+    scene.add(previewBeaconGroup)
+    previewBeaconGroupRef.current = previewBeaconGroup
 
     // Load exact Blender 3D Campus Model (/campus_scene.glb)
     const loader = new GLTFLoader()
@@ -681,45 +821,167 @@ export default function Campus3DIsoMap({
         userBeaconGroupRef.current.rotation.y = -hRad
       }
 
-      const isWaypointFollowLock = st.isFollowing && st.cameraLock && !manualDragActiveRef.current
-      const shouldHeadingLock = (st.compassViewActive || isWaypointFollowLock) && !manualDragActiveRef.current
+      if (st.isFollowing || st.compassViewActive) {
+        previewExitTransitionRef.current = null
+      }
 
-      if (shouldHeadingLock) {
-        const dist = followDistRef.current
-        if (isWaypointFollowLock) {
-          // 50°~60° tilted 3D navigation view with forward lookahead along the waypoint path
-          const tiltRad = (ROUTE_NAV_CONFIG.CAMERA_TILT_DEG * Math.PI) / 180
-          const hDist = Math.sin(tiltRad) * dist
-          const vDist = Math.cos(tiltRad) * dist
-          const lookAhead = ROUTE_NAV_CONFIG.CAMERA_LOOKAHEAD_OFFSET
-          desiredTarget.set(
-            sPos.x + Math.sin(hRad) * lookAhead,
-            sPos.y + 2.5,
-            sPos.z - Math.cos(hRad) * lookAhead,
-          )
-          desiredCam.set(
-            sPos.x - Math.sin(hRad) * hDist,
-            sPos.y + 2.5 + vDist,
-            sPos.z + Math.cos(hRad) * hDist,
-          )
+      // Detect Route Preview enter/exit transitions for smooth non-jarring camera handoff
+      if (st.isPreviewing && !wasPreviewingRef.current) {
+        prePreviewCamRef.current = {
+          pos: camera.position.clone(),
+          target: controls.target.clone(),
+        }
+        previewExitTransitionRef.current = null
+        previewFollowDistRef.current = 94
+        previewSmoothFocusRef.current = null
+        previewSmoothMarkerRef.current = null
+      } else if (!st.isPreviewing && wasPreviewingRef.current) {
+        if (previewBeaconGroupRef.current) {
+          previewBeaconGroupRef.current.visible = false
+        }
+        if (prePreviewCamRef.current && !st.isFollowing && !st.selected) {
+          previewExitTransitionRef.current = {
+            startTime: nowPerf,
+            duration: 550,
+            fromPos: camera.position.clone(),
+            fromTarget: controls.target.clone(),
+            toPos: prePreviewCamRef.current.pos.clone(),
+            toTarget: prePreviewCamRef.current.target.clone(),
+          }
+        }
+      }
+      wasPreviewingRef.current = Boolean(st.isPreviewing)
+
+      let activePreviewDist = 0
+      const smoothSamples = smoothPreviewSamplesRef.current
+
+      if (st.isPreviewing && smoothSamples.length >= 2) {
+        const rawDist = st.previewDistRef?.current ?? 0
+        const sampled = sampleSmoothPreviewAtDist(smoothSamples, rawDist)
+        activePreviewDist = sampled.d
+
+        // Smooth beacon position slightly so scrubbing feels effortless
+        if (!previewSmoothMarkerRef.current) {
+          previewSmoothMarkerRef.current = sampled.markerPos.clone()
         } else {
-          const pitchRad = 0.66
-          const hDist = Math.cos(pitchRad) * dist
-          const vDist = Math.sin(pitchRad) * dist
-          desiredTarget.set(sPos.x, sPos.y + 2.5, sPos.z)
-          desiredCam.set(
-            sPos.x - Math.sin(hRad) * hDist,
-            sPos.y + 2.5 + vDist,
-            sPos.z + Math.cos(hRad) * hDist,
+          const markerAlpha = 1 - Math.exp(-dt / 0.08)
+          previewSmoothMarkerRef.current.lerp(sampled.markerPos, markerAlpha)
+        }
+
+        if (!previewSmoothFocusRef.current) {
+          previewSmoothFocusRef.current = sampled.camTrackPos.clone()
+          previewSmoothHeadingDegRef.current = sampled.headingDeg
+        } else {
+          const focusAlpha = 1 - Math.exp(-dt / 0.26)
+          const pHeadAlpha = 1 - Math.exp(-dt / 0.55)
+          previewSmoothFocusRef.current.lerp(sampled.camTrackPos, focusAlpha)
+          previewSmoothHeadingDegRef.current = stepAngleDeg(
+            previewSmoothHeadingDegRef.current,
+            sampled.headingDeg,
+            pHeadAlpha,
           )
         }
-        controls.target.lerp(desiredTarget, posAlpha)
-        camera.position.lerp(desiredCam, posAlpha)
-        controls.enableDamping = false
-        controls.update()
-        controls.enableDamping = true
+
+        const pHeadingRad = (previewSmoothHeadingDegRef.current * Math.PI) / 180
+        if (previewBeaconGroupRef.current) {
+          const mp = previewSmoothMarkerRef.current
+          previewBeaconGroupRef.current.visible = true
+          previewBeaconGroupRef.current.position.set(mp.x, mp.y, mp.z)
+          previewBeaconGroupRef.current.rotation.y = -pHeadingRad
+        }
+        if (previewRingMeshRef.current) {
+          const pulse = 1 + 0.18 * Math.sin(nowPerf * 0.0055)
+          previewRingMeshRef.current.scale.set(pulse, 1, pulse)
+        }
+
+        if (st.previewCameraLock && !manualDragActiveRef.current) {
+          const focus = previewSmoothFocusRef.current
+          const tiltRad = (52 * Math.PI) / 180
+          const dist = previewFollowDistRef.current
+          const lookAhead = 18
+          const hDist = Math.sin(tiltRad) * dist
+          const vDist = Math.cos(tiltRad) * dist
+
+          desiredTarget.set(
+            focus.x + Math.sin(pHeadingRad) * lookAhead,
+            focus.y + 3.0,
+            focus.z - Math.cos(pHeadingRad) * lookAhead,
+          )
+          desiredCam.set(
+            focus.x - Math.sin(pHeadingRad) * hDist,
+            focus.y + 3.0 + vDist,
+            focus.z + Math.cos(pHeadingRad) * hDist,
+          )
+
+          const targetAlpha = 1 - Math.exp(-dt / 0.26)
+          const camAlpha = 1 - Math.exp(-dt / 0.36)
+          controls.target.lerp(desiredTarget, targetAlpha)
+          camera.position.lerp(desiredCam, camAlpha)
+          controls.enableDamping = false
+          controls.update()
+          controls.enableDamping = true
+        } else {
+          controls.update()
+        }
       } else {
-        controls.update()
+        if (previewBeaconGroupRef.current) {
+          previewBeaconGroupRef.current.visible = false
+        }
+
+        const exitTr = previewExitTransitionRef.current
+        if (exitTr) {
+          const rawT = Math.min(1, (nowPerf - exitTr.startTime) / exitTr.duration)
+          const eased = 1 - Math.pow(1 - rawT, 3)
+          camera.position.lerpVectors(exitTr.fromPos, exitTr.toPos, eased)
+          controls.target.lerpVectors(exitTr.fromTarget, exitTr.toTarget, eased)
+          controls.enableDamping = false
+          controls.update()
+          controls.enableDamping = true
+          if (rawT >= 1) {
+            previewExitTransitionRef.current = null
+          }
+        } else {
+          const isWaypointFollowLock = st.isFollowing && st.cameraLock && !manualDragActiveRef.current
+          const shouldHeadingLock = (st.compassViewActive || isWaypointFollowLock) && !manualDragActiveRef.current
+
+          if (shouldHeadingLock) {
+            const dist = followDistRef.current
+            if (isWaypointFollowLock) {
+              // 50°~60° tilted 3D navigation view with forward lookahead along the waypoint path
+              const tiltRad = (ROUTE_NAV_CONFIG.CAMERA_TILT_DEG * Math.PI) / 180
+              const hDist = Math.sin(tiltRad) * dist
+              const vDist = Math.cos(tiltRad) * dist
+              const lookAhead = ROUTE_NAV_CONFIG.CAMERA_LOOKAHEAD_OFFSET
+              desiredTarget.set(
+                sPos.x + Math.sin(hRad) * lookAhead,
+                sPos.y + 2.5,
+                sPos.z - Math.cos(hRad) * lookAhead,
+              )
+              desiredCam.set(
+                sPos.x - Math.sin(hRad) * hDist,
+                sPos.y + 2.5 + vDist,
+                sPos.z + Math.cos(hRad) * hDist,
+              )
+            } else {
+              const pitchRad = 0.66
+              const hDist = Math.cos(pitchRad) * dist
+              const vDist = Math.sin(pitchRad) * dist
+              desiredTarget.set(sPos.x, sPos.y + 2.5, sPos.z)
+              desiredCam.set(
+                sPos.x - Math.sin(hRad) * hDist,
+                sPos.y + 2.5 + vDist,
+                sPos.z + Math.cos(hRad) * hDist,
+              )
+            }
+            controls.target.lerp(desiredTarget, posAlpha)
+            camera.position.lerp(desiredCam, posAlpha)
+            controls.enableDamping = false
+            controls.update()
+            controls.enableDamping = true
+          } else {
+            controls.update()
+          }
+        }
       }
 
       renderer.render(scene, camera)
@@ -968,6 +1230,29 @@ export default function Campus3DIsoMap({
         ctx.fillText(uTxt, uSp.sx + liveDotPad / 2, pillY + 13)
       }
 
+      // 3b. Active Route Preview Walker Label Pill
+      if (st.isPreviewing && previewBeaconGroupRef.current?.visible) {
+        const pWorld = previewBeaconGroupRef.current.position
+        const pLabelSp = projectToScreen(new THREE.Vector3(pWorld.x, pWorld.y + 4.5, pWorld.z))
+        if (pLabelSp.z > -1 && pLabelSp.z < 1) {
+          const pTxt = `${st.tx.previewMarkerTag} · ${Math.round(activePreviewDist)}m`
+          ctx.font = '800 10px "Noto Sans KR", sans-serif'
+          const pw = ctx.measureText(pTxt).width + 16
+          const px = pLabelSp.sx - pw / 2
+          const py = pLabelSp.sy - 26
+          ctx.fillStyle = '#0284c7'
+          ctx.beginPath()
+          ctx.roundRect(px, py, pw, 20, 10)
+          ctx.fill()
+          ctx.strokeStyle = '#ffffff'
+          ctx.lineWidth = 1.6
+          ctx.stroke()
+          ctx.fillStyle = '#ffffff'
+          ctx.textAlign = 'center'
+          ctx.fillText(pTxt, pLabelSp.sx, py + 13.5)
+        }
+      }
+
       // 4. Top-Left 3D Compass Rose (tap to toggle phone heading view)
       const compX = 36
       const compY = 36
@@ -1158,6 +1443,50 @@ export default function Campus3DIsoMap({
     return pts
   }, [activeRoute, snapToRoad3D, modelLoaded])
 
+  // Low-pass Gaussian smoothed trajectory so the 3D preview camera glides without elevation/curb jitter
+  const smoothPreviewSamples = useMemo<SmoothPreviewSample[]>(() => {
+    if (denseRouteSamples.length === 0) return []
+    const n = denseRouteSamples.length
+
+    const gaussianSmoothY = (idx: number, radius: number, sigma: number) => {
+      let sum = 0
+      let wSum = 0
+      for (let k = -radius; k <= radius; k++) {
+        const j = Math.max(0, Math.min(n - 1, idx + k))
+        const w = Math.exp(-(k * k) / (2 * sigma * sigma))
+        sum += denseRouteSamples[j].pt.y * w
+        wSum += w
+      }
+      return sum / Math.max(1e-6, wSum)
+    }
+
+    const gaussianSmoothXZ = (idx: number, radius: number, sigma: number) => {
+      let sx = 0
+      let sz = 0
+      let wSum = 0
+      for (let k = -radius; k <= radius; k++) {
+        const j = Math.max(0, Math.min(n - 1, idx + k))
+        const w = Math.exp(-(k * k) / (2 * sigma * sigma))
+        sx += denseRouteSamples[j].pt.x * w
+        sz += denseRouteSamples[j].pt.z * w
+        wSum += w
+      }
+      return [sx / Math.max(1e-6, wSum), sz / Math.max(1e-6, wSum)] as const
+    }
+
+    return denseRouteSamples.map((s, idx) => {
+      const mY = gaussianSmoothY(idx, 1, 0.9) + 0.9
+      const [cX, cZ] = gaussianSmoothXZ(idx, 2, 1.4)
+      const cY = gaussianSmoothY(idx, 5, 3.2)
+      return {
+        dist: s.dist,
+        markerPt: new THREE.Vector3(s.pt.x, mY, s.pt.z),
+        camPt: new THREE.Vector3(cX, cY, cZ),
+      }
+    })
+  }, [denseRouteSamples])
+  smoothPreviewSamplesRef.current = smoothPreviewSamples
+
   const quantizedSplitDist = Math.floor(Math.max(0, progressDist) * 2) / 2
 
   // Rebuild remaining 3D Route Polylines only (walked portion erases cleanly as GPS moves along the route)
@@ -1257,7 +1586,7 @@ export default function Campus3DIsoMap({
 
   // Focus camera on selected building
   useEffect(() => {
-    if (!selected || isFollowing || compassViewActive) return
+    if (!selected || isFollowing || compassViewActive || isPreviewing) return
     const controls = controlsRef.current
     const camera = cameraRef.current
     if (!controls || !camera) return
@@ -1271,7 +1600,7 @@ export default function Campus3DIsoMap({
     controls.target.copy(targetPos)
     camera.position.copy(targetPos).add(offset)
     controls.update()
-  }, [selected, isFollowing, compassViewActive, toThreeVec3])
+  }, [selected, isFollowing, compassViewActive, isPreviewing, toThreeVec3])
 
   // Snap heading follow distance when enabling compass view or route guidance
   useEffect(() => {
@@ -1493,45 +1822,47 @@ export default function Campus3DIsoMap({
       />
 
       {/* 3D Camera Angle & Rotation Quick Toolbar */}
-      <div className="iso3d-angle-bar touch-friendly-bar">
-        <span className="angle-title">
-          <Compass size={13} />
-          {tx.angleTitle}
-        </span>
-        <button
-          type="button"
-          className={activePreset === 'ortho' ? 'active-preset' : ''}
-          onClick={() => applyCameraPreset('ortho')}
-          title={tx.presetOrtho}
-        >
-          {tx.presetOrtho}
-        </button>
-        <button
-          type="button"
-          className={activePreset === 'iso' ? 'active-preset' : ''}
-          onClick={() => applyCameraPreset('iso')}
-          title={tx.presetIso}
-        >
-          {tx.presetIso}
-        </button>
-        <button
-          type="button"
-          className={activePreset === 'flat' ? 'active-preset' : ''}
-          onClick={() => applyCameraPreset('flat')}
-          title={tx.presetFlat}
-        >
-          {tx.presetFlat}
-        </button>
-        <button type="button" onClick={() => rotateAzimuthBy(-45)} title="↺ 45°">
-          ↺ 45°
-        </button>
-        <button type="button" onClick={() => rotateAzimuthBy(45)} title="↻ 45°">
-          ↻ 45°
-        </button>
-        <button type="button" onClick={() => applyCameraPreset('iso')} title={tx.resetTitle}>
-          <RotateCcw size={13} />
-        </button>
-      </div>
+      {!isPreviewing && (
+        <div className="iso3d-angle-bar touch-friendly-bar">
+          <span className="angle-title">
+            <Compass size={13} />
+            {tx.angleTitle}
+          </span>
+          <button
+            type="button"
+            className={activePreset === 'ortho' ? 'active-preset' : ''}
+            onClick={() => applyCameraPreset('ortho')}
+            title={tx.presetOrtho}
+          >
+            {tx.presetOrtho}
+          </button>
+          <button
+            type="button"
+            className={activePreset === 'iso' ? 'active-preset' : ''}
+            onClick={() => applyCameraPreset('iso')}
+            title={tx.presetIso}
+          >
+            {tx.presetIso}
+          </button>
+          <button
+            type="button"
+            className={activePreset === 'flat' ? 'active-preset' : ''}
+            onClick={() => applyCameraPreset('flat')}
+            title={tx.presetFlat}
+          >
+            {tx.presetFlat}
+          </button>
+          <button type="button" onClick={() => rotateAzimuthBy(-45)} title="↺ 45°">
+            ↺ 45°
+          </button>
+          <button type="button" onClick={() => rotateAzimuthBy(45)} title="↻ 45°">
+            ↻ 45°
+          </button>
+          <button type="button" onClick={() => applyCameraPreset('iso')} title={tx.resetTitle}>
+            <RotateCcw size={13} />
+          </button>
+        </div>
+      )}
 
       {/* Floating 3D View Controls */}
       <div className="iso3d-controls-dock touch-friendly-dock">
@@ -1609,7 +1940,7 @@ export default function Campus3DIsoMap({
         </button>
       )}
 
-      {!isFollowing && !compassViewActive && compassActive && onToggleCompassView && (
+      {!isFollowing && !isPreviewing && !compassViewActive && compassActive && onToggleCompassView && (
         <button type="button" className="recenter-follow-btn compass-recenter" onClick={onToggleCompassView}>
           <Compass size={15} />
           <span>
@@ -1618,7 +1949,7 @@ export default function Campus3DIsoMap({
         </button>
       )}
 
-      {!isFollowing && (
+      {!isFollowing && !isPreviewing && (
         <div className="iso3d-guide-badge touch-guide">
           <Sparkles size={13} />
           <span>
