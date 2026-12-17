@@ -2932,23 +2932,9 @@ export default function App() {
           </MapContainer>
         )}
 
-        {/* Top Floating Bar with 2D / 3D Mode Switcher */}
+        {/* Top Floating Action Bar */}
         {!isFollowing2D && !isPreviewingRoute && (
           <div className="map-topline">
-            <div className="map-location">
-              <span className="location-icon">
-                <MapPin size={16} />
-              </span>
-              <span>
-                <strong>
-                  {mapViewMode === '3d' ? tx.topBarTitle3D : tx.topBarTitle2D} · {tx.topBarMyLocLabel}: {userLocationSummary.shortText}
-                </strong>
-                <small>
-                  {tx.topBarSub(userElevation.toFixed(1))}
-                </small>
-              </span>
-            </div>
-
             <div className="map-top-actions">
               {activeRoute && (
                 <>
