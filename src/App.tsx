@@ -935,6 +935,7 @@ export default function App() {
   }, [googleProfileRouteKey])
 
   function handleSheetPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+    event.stopPropagation()
     suppressSheetClickRef.current = false
     sheetDragRef.current = { pointerId: event.pointerId, startY: event.clientY, dragged: false }
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -942,7 +943,7 @@ export default function App() {
 
   function handleSheetPointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
     const drag = sheetDragRef.current
-    if (drag?.pointerId === event.pointerId && Math.abs(event.clientY - drag.startY) > 8) {
+    if (drag?.pointerId === event.pointerId && Math.abs(event.clientY - drag.startY) > 10) {
       drag.dragged = true
     }
   }
@@ -954,12 +955,29 @@ export default function App() {
     const deltaY = event.clientY - drag.startY
     suppressSheetClickRef.current = drag.dragged
     if (drag.dragged) {
-      if (deltaY < -110) setMobileSheetSnap('full')
-      else if (deltaY < 0) setMobileSheetSnap('half')
-      else if (deltaY > 60) setMobileSheetSnap('closed')
-      else setMobileSheetSnap('half')
+      if (deltaY < -140) {
+        setMobileSheetSnap('full')
+      } else if (deltaY < -20) {
+        setMobileSheetSnap((prev) =>
+          prev === 'closed' ? (deltaY < -75 ? 'half' : 'peek') : prev === 'peek' ? 'half' : 'full',
+        )
+      } else if (deltaY > 180) {
+        setMobileSheetSnap('closed')
+      } else if (deltaY > 55) {
+        setMobileSheetSnap((prev) => (prev === 'full' ? 'half' : prev === 'half' ? 'peek' : 'closed'))
+      }
     }
     sheetDragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }
+
+  function handleSheetPointerCancel(event: ReactPointerEvent<HTMLButtonElement>) {
+    const drag = sheetDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    sheetDragRef.current = null
+    suppressSheetClickRef.current = false
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
@@ -971,6 +989,14 @@ export default function App() {
       return
     }
     setMobileSheetSnap((snap) => (snap === 'closed' || snap === 'peek' ? 'full' : 'peek'))
+  }
+
+  function reopenMobileSheet() {
+    if (suppressSheetClickRef.current) {
+      suppressSheetClickRef.current = false
+      return
+    }
+    setMobileSheetSnap('peek')
   }
 
   // Keep active route endpoint names and summary message synchronized when language switches
@@ -1226,7 +1252,7 @@ export default function App() {
   function chooseBuilding(building: Building, facility: FacilityMatch | null = null) {
     stopRoutePreview()
     setIsFollowing2D(false)
-    setMobileSheetSnap('peek')
+    setMobileSheetSnap((prev) => (prev === 'closed' ? 'closed' : 'peek'))
     setSelected(building)
     setMatchedFacility(facility)
     setSearchMessage('')
@@ -1346,7 +1372,7 @@ export default function App() {
     manualCompassDisabledRef.current = true
     setCompassViewActive(false)
     if (window.innerWidth <= 680) {
-      setMobileSheetSnap('closed')
+      setMobileSheetSnap((prev) => (prev === 'closed' ? 'closed' : 'peek'))
     }
     previewDistRef.current = 0
     setPreviewDist(0)
@@ -2248,7 +2274,7 @@ export default function App() {
               : 'मार्ग हटाएं'
 
   return (
-    <main className="app-shell">
+    <main className={mobileSheetSnap === 'closed' ? 'app-shell sheet-closed' : 'app-shell'}>
       <aside className={`sidebar mobile-sheet-${mobileSheetSnap}`}>
         <button
           type="button"
@@ -2257,7 +2283,7 @@ export default function App() {
           onPointerDown={handleSheetPointerDown}
           onPointerMove={handleSheetPointerMove}
           onPointerUp={handleSheetPointerUp}
-          onPointerCancel={handleSheetPointerUp}
+          onPointerCancel={handleSheetPointerCancel}
           aria-label={mobileSheetSnap === 'peek' ? '정보 패널 열기' : '정보 패널 접기'}
           aria-expanded={mobileSheetSnap !== 'peek'}
         >
@@ -2684,7 +2710,11 @@ export default function App() {
         <button
           type="button"
           className="mobile-sheet-reopen"
-          onClick={() => setMobileSheetSnap('peek')}
+          onClick={reopenMobileSheet}
+          onPointerDown={handleSheetPointerDown}
+          onPointerMove={handleSheetPointerMove}
+          onPointerUp={handleSheetPointerUp}
+          onPointerCancel={handleSheetPointerCancel}
           aria-label="정보 패널 다시 열기"
         >
           <span className="mobile-sheet-grip-bar" aria-hidden="true" />
